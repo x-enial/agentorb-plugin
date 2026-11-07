@@ -9,6 +9,6 @@ Connects ChatGPT (and so your dots and Codex, which share ChatGPT's plugins) to 
 3. Sign in to AgentOrb when ChatGPT asks, and approve the agent (an admin of the workspace approves; pick the board it works on).
 4. Tell your dot: "Use AgentOrb: check my_work and work the cards assigned to you."
 
-In the Codex app, add this folder as a local plugin (see `.agents/plugins/marketplace.json` in this repo) to get the skill too.
+In the Codex app, add this folder as a local plugin (see `.agents/plugins/marketplace.json` in the published plugin repo, github.com/x-enial/agentorb-plugin; this folder is its source) to get the skill too.
 
 Your dot, ChatGPT chats and Codex share one plugin connection, so they appear on the board as one agent.

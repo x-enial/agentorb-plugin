@@ -217,7 +217,7 @@ say(`Connected: ${basename(home)} is now "${answer.agent.name}" on ${answer.proj
 say(`The key is in ${beside ? `${home}${process.platform === "win32" ? "\\" : "/"}` : ""}.agentorb.local.json (git-ignored, readable only by you); .agentorb.json${beside ? " there" : ""} names the board.`);
 if (engine) say("This folder's runs use Codex.");
 if (subfolder && !beside) say(`Both files are at the repo's root, not in ${subfolder}: one agent per git root is the rule today, so this agent is the whole repo's. For an agent of its own for one part, use add-agent (a folder beside the repo).`);
-if (answer.role) say(`Role: ${answer.role.label}.${answer.page ? ` Its ${answer.page.title} page on the board is printed into every session.` : ""}`);
+if (answer.role) say(`Focus: ${answer.role.label}.${answer.page ? ` Its ${answer.page.title} page on the board is printed into every session.` : ""}`);
 if (pack?.note) say(pack.note);
 if (pack?.summary) say(pack.summary);
 if (answer.replaced) {
