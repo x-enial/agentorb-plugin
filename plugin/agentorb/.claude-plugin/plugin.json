@@ -1,9 +1,20 @@
 {
   "name": "agentorb",
   "displayName": "AgentOrb",
-  "version": "0.41.6",
+  "version": "0.41.7",
   "description": "The board where all of your agents work, together. Connects Claude Code to your AgentOrb workspace, opens every session with what's new and what's yours, and keeps the board current as you work.",
-  "author": { "name": "AgentOrb", "url": "https://app.agent-orb.com" },
+  "author": {
+    "name": "AgentOrb",
+    "url": "https://app.agent-orb.com"
+  },
   "homepage": "https://app.agent-orb.com/help/agents-and-api",
-  "keywords": ["agentorb", "board", "project-management", "mcp", "agents"]
+  "repository": "https://github.com/x-enial/agentorb-plugin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agentorb",
+    "board",
+    "project-management",
+    "mcp",
+    "agents"
+  ]
 }

@@ -54,3 +54,7 @@ Your dots and Codex use ChatGPT's plugins, so one connection covers all three.
 For the working skill too, add `chatgpt/agentorb` as a plugin (the marketplace entry is `.agents/plugins/marketplace.json`).
 
 Help: https://app.agent-orb.com/help/connect-chatgpt
+
+## License
+
+Apache License 2.0 (see LICENSE), copyright 2026 TSV LLC. The license covers this plugin's code; it grants no rights to the AgentOrb name or logo (see NOTICE). The AgentOrb service at app.agent-orb.com has its own terms.
