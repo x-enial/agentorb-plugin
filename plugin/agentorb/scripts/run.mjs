@@ -195,6 +195,20 @@ const every = Number(process.env.AGENTORB_RUN_EVERY);
 if (routine) tell({ started: true });
 else tell({ started: true, task: w?.suggestion?.id, ...(Number.isFinite(every) && every >= 60 ? { every: Math.floor(every) } : {}) });
 let told = 0;
+// Steps go to the board in batches, at most one report every STEP_EVERY_MS (0.41.8): one report per tool step was
+// most of the board's database traffic on Supabase's free plan. The board keeps the last 14 steps either way; the run's
+// start and end still report at once. Steps still waiting when the run ends ride along with its end.
+const STEP_EVERY_MS = 30_000;
+let toldAt = 0;
+function flushSteps(force) {
+  if (told >= seen.steps.length) return;
+  if (!force && Date.now() - toldAt < STEP_EVERY_MS) return;
+  toldAt = Date.now();
+  tell({ steps: seen.steps.slice(told).slice(-14) });
+  told = seen.steps.length;
+}
+const stepTimer = setInterval(() => flushSteps(false), STEP_EVERY_MS);
+stepTimer.unref?.();
 // AGENTORB_HEADLESS: this run's own hooks don't mark the repo as having you in it, and the outbound gate (pre-tool.mjs)
 // stays whole: send/post tools only with text approved on the board, blocked when the board can't be reached (0096).
 // The folder's code folders (0057 role setup writes them as additionalDirectories): passed explicitly, since project
@@ -259,7 +273,7 @@ child.stdout.on("data", (d) => {
     parse(buf.slice(0, i));
     buf = buf.slice(i + 1);
   }
-  while (told < seen.steps.length) tell({ step: seen.steps[told++] });
+  flushSteps(false);
 });
 const code = await new Promise((done) => {
   child.on("close", (c, sig) => done(c ?? (sig ? 143 : 1)));
@@ -278,7 +292,10 @@ const limitHit = /rejected/i.test(seen.status || "") || /usage limit|rate.?limit
 const kind = ok ? "ok" : code === 143 || code === 124 ? "timeout" : limitHit ? "limit" : seen.result && seen.error ? "logic" : "crash";
 const resets = (seen.windows || []).filter((w) => w.resetsAt && w.used >= 0.95).map((w) => w.resetsAt);
 const retryAt = kind === "limit" ? (resets.length ? Math.min(...resets) : Date.now() + 30 * 60_000) : undefined;
-tell({ ended: { ok, kind, ...(retryAt ? { retryAt } : {}), result: (seen.result || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0]?.slice(0, 200) }, ...(seen.windows ? { windows: seen.windows, status: seen.status ?? undefined } : {}) });
+clearInterval(stepTimer);
+const lastSteps = told < seen.steps.length ? seen.steps.slice(told).slice(-14) : [];
+told = seen.steps.length;
+tell({ ...(lastSteps.length ? { steps: lastSteps } : {}), ended: { ok, kind, ...(retryAt ? { retryAt } : {}), result: (seen.result || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0]?.slice(0, 200) }, ...(seen.windows ? { windows: seen.windows, status: seen.status ?? undefined } : {}) });
 await Promise.race([chain, new Promise((r) => setTimeout(r, 8000))]);
 if (seen.result) process.stdout.write(seen.result + "\n");
 // The runner reads the outcome from here (it starts this script through agentorb-run.sh).
