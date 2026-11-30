@@ -44,7 +44,7 @@ else
 fi
 if [ "$MODE" = "think" ]; then PROMPT="/agentorb:think"; else PROMPT="/agentorb:work $MAX"; fi   # a due routine replaces the prompt inside run.mjs
 HERE="$(cd "$(dirname "$0")" && pwd)"
-# run.mjs asks the board first (a hold or a plan window past 85% means no run), then reports steps and usage live.
+# run.mjs asks the board first (a hold or the plan past its stop: 60% of the 5-hour window, 85% of others means no run), then reports steps and usage live.
 # The run's status goes back to the runner (0056: it decides what to do next from it: 75 plan limit, 65 stuck,
 # 70 crashed, 124 out of time).
 rc=0

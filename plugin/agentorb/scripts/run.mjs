@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOARD_ONLY_PROMPT, BOARD_TOOL_RE, boardOnlyArgs, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
+import { isBoardWorkRoutine, planBlock, readPlan, takeRunSlot, writePlan } from "./plan-guard.mjs";
 
 // This repo's own agent (.agentorb.local.json) or AGENTORB_KEY; this repo's board only (.agentorb.json).
 const me = session();
@@ -41,6 +42,17 @@ let prompt = opt("prompt", "/agentorb:work 1");
 const force = own.includes("--force");
 const engine = String(process.env.AGENTORB_ENGINE || me.link?.engine || "claude").toLowerCase() === "codex" ? "codex" : "claude";
 const log = (s) => process.stderr.write(`${new Date().toISOString()} ${s}\n`);
+
+/** What the runner reads after this script ends (it starts it through agentorb-run.sh): the kind, and when to retry. */
+function saveOutcome(kind, retryAt) {
+  try {
+    const dir = join(homedir(), ".claude", "agentorb", "runs");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${createHash("sha256").update(key).digest("hex").slice(0, 16)}.json`), JSON.stringify({ kind, retryAt: retryAt ?? null, at: Date.now() }));
+  } catch {
+    /* best effort */
+  }
+}
 
 if (!key) {
   log("no key: put this repo's agent key in .agentorb.local.json or export AGENTORB_KEY");
@@ -77,7 +89,15 @@ async function call(name, args = {}) {
   }
 }
 
-// Gate: held, or the plan past 85% (self-started work), means no run.
+// Gate 0 (Nov 30): the plan is one for every runner on this machine. Past 60% of the 5-hour window or 85% of another that hasn't reset, or inside
+// a limit's wait, no run starts here, whichever agent last read it (plan-guard.mjs). The runner sleeps until then.
+const planStop = force ? null : planBlock(readPlan(engine));
+if (planStop) {
+  log(`${job}: ${planStop.reason}; no run`);
+  saveOutcome("limit", planStop.until);
+  process.exit(75);
+}
+// Gate: held, or the plan past its stop (self-started work), means no run.
 // board_only: cards labelled Code wait for the person's session, so they aren't this run's suggestion.
 const w = await call("my_work", { ...(me.link ? { project: me.link.project } : {}), ...(boardOnly ? { board_only: true } : {}) });
 if (w?.onHold && !force) {
@@ -102,8 +122,16 @@ if (job === "work" || job === "routine") {
     process.exit(0);
   }
 }
+// A routine that only says "work the board" with nothing waiting is done without a run (Nov 30: one ran every 30
+// minutes all night, each a full session that found Next empty). It still counts as run, so its schedule moves on.
+const nothingWaiting = w && !w.suggestion && !w.messages?.length && !w.answers?.length;
+if (routine && !force && nothingWaiting && isBoardWorkRoutine(routine)) {
+  await call("routine_done", { routine: routine.id, ok: true, result: "Nothing to pick up: checked without starting a run" });
+  log(`routine "${routine.name}": nothing to pick up; done without a run`);
+  process.exit(0);
+}
 // Messages to this agent and answers to its requests are work too (0047, 0051): the run takes them first.
-if (job === "work" && w && !w.suggestion && !w.messages?.length && !w.answers?.length) {
+if (job === "work" && nothingWaiting) {
   log("work: nothing to pick up; no run");
   process.exit(0);
 }
@@ -191,6 +219,14 @@ let chain = Promise.resolve();
 const tell = (body) => {
   chain = chain.then(() => call("report_run", { job, ...body })).catch(() => {});
 };
+// One run at a time on this machine (plan-guard.mjs): runners that start together all read the plan before any of
+// them has spent it. Busy: no run now; the runner looks again in a minute.
+const releaseSlot = force ? () => {} : takeRunSlot(engine);
+if (!releaseSlot) {
+  log(`${job}: another run on this machine is going (one at a time, so they can't overrun the plan together); no run now`);
+  process.exit(0);
+}
+process.on("exit", releaseSlot);
 const every = Number(process.env.AGENTORB_RUN_EVERY);
 if (routine) tell({ started: true });
 else tell({ started: true, task: w?.suggestion?.id, ...(Number.isFinite(every) && every >= 60 ? { every: Math.floor(every) } : {}) });
@@ -298,12 +334,7 @@ told = seen.steps.length;
 tell({ ...(lastSteps.length ? { steps: lastSteps } : {}), ended: { ok, kind, ...(retryAt ? { retryAt } : {}), result: (seen.result || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0]?.slice(0, 200) }, ...(seen.windows ? { windows: seen.windows, status: seen.status ?? undefined } : {}) });
 await Promise.race([chain, new Promise((r) => setTimeout(r, 8000))]);
 if (seen.result) process.stdout.write(seen.result + "\n");
-// The runner reads the outcome from here (it starts this script through agentorb-run.sh).
-try {
-  const dir = join(homedir(), ".claude", "agentorb", "runs");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${createHash("sha256").update(key).digest("hex").slice(0, 16)}.json`), JSON.stringify({ kind, retryAt: retryAt ?? null, at: Date.now() }));
-} catch {
-  /* best effort */
-}
+// The runner reads the outcome from here; every other runner on this machine reads the plan from here.
+saveOutcome(kind, retryAt);
+writePlan(engine, { windows: seen.windows ?? undefined, limitUntil: kind === "limit" ? retryAt : undefined });
 process.exit({ ok: 0, limit: 75, logic: 65, crash: 70, timeout: 124 }[kind]);
