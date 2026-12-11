@@ -30,6 +30,13 @@ const codeArg = () => {
   return i > 0 ? process.argv[i + 1] : undefined;
 };
 
+// The plugin needs Node 18 or later (fetch). An older one fails later with something cryptic; say it here, and how to
+// fix it (2026-12-10: a new user's init never reached the board, and the setup page hadn't said Node was needed).
+if (Number(process.versions.node.split(".")[0]) < 18) {
+  process.stdout.write(`AgentOrb needs Node.js 18 or later; this is Node ${process.versions.node}. Install the current LTS (https://nodejs.org/en/download, or: winget install OpenJS.NodeJS.LTS / brew install node), open a new terminal, and run /agentorb:init again.\n`);
+  process.exit(1);
+}
+
 const me = session();
 const site = serverUrl(me.link).replace(/\/api\/mcp(?:\/plugin)?$/, "");
 const say = (s) => process.stdout.write(s + "\n");

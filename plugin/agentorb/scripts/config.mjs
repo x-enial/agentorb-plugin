@@ -414,6 +414,7 @@ export const ROLES = {
   reviewer: { label: "Reviewer / QA", word: "reviewer", code: "read" },
   writer: { label: "Writer", word: "writer", code: "read" },
   marketer: { label: "Marketer / Growth", word: "marketing", code: "read" },
+  outreach: { label: "Outreach & leads", word: "outreach", code: "read" },
   support: { label: "Support / Community", word: "support", code: "read" },
   researcher: { label: "Researcher / Analyst", word: "research", code: "read" },
   operator: { label: "Operator", word: "ops", code: "read" },

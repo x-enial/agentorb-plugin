@@ -6,7 +6,7 @@ argument-hint: "[role] [name]"
 Run this from the project's main repo, where its first agent works (it must already be linked to a board: `.agentorb.json`). If it isn't, say to run `/agentorb:init` first and stop.
 
 1. If $ARGUMENTS doesn't say the role, ask ONE question with the roles and a line each, and a name (offer the default):
-   Builder (writes code: gets its own worktree and branch), Reviewer / QA, Writer, Marketer / Growth, Support / Community, Researcher / Analyst, Operator, Designer, Coordinator, Assistant.
+   Builder (writes code: gets its own worktree and branch), Reviewer / QA, Writer, Marketer / Growth, Outreach & leads, Support / Community, Researcher / Analyst, Operator, Designer, Coordinator, Assistant.
    The default name is the board and the job, like "MyApp Marketing".
 2. Run with a 15-minute timeout (it waits while the person approves in the browser):
    ```
