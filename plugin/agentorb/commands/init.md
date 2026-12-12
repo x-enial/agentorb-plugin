@@ -7,6 +7,12 @@ The argument (may be empty): $ARGUMENTS
 
 Steps:
 
+0. Node.js: every plugin script runs on it, and Claude Code's own installer doesn't include it. Run `node -v`. If node isn't found, or it's older than v18, install it before anything else, without asking first (Claude Code's own permission prompt is the person's yes):
+   ```
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/install-node.sh"
+   ```
+   It downloads the current LTS build from nodejs.org, checks it against nodejs.org's checksum, and puts the `node` binary beside Claude Code (no admin rights, nothing else touched). Say in one line that you installed Node.js and which version, then go on to step 1. If it exits 1, pass on what it printed, in two lines, and stop.
+
 1. Run the connect script with a 15-minute timeout (it waits while the person approves in the browser):
    ```
    node "${CLAUDE_PLUGIN_ROOT}/scripts/connect.mjs"
@@ -18,7 +24,7 @@ Steps:
    - Inside a git repo whose board is its code (kind Codebase): the agent is the repo, with the files at its git root (from a package inside a monorepo this connects the whole repo; a second git worktree is its own agent, approved as a new one; never copy another checkout's `.agentorb.local.json`).
    - Inside a git repo whose board is anything else (a campaign, ops, agents, a plain project): the agent is a folder beside the repo, `<repo>-agents/<role>/` (the one `/agentorb:add-agent` makes), with the key and board link there, the repo's CLAUDE.md and README imported read-only (AGENTORB.md), and nothing written at the repo's root; pass on the line it printed ("This board isn't this repo's code, so the agent lives beside it: <path>. Start Claude Code there; this repo stays free for its own Builder."), never suggest retiring the repo's own agent, and do steps 3 and 4 for that folder, not this repo.
    - Exit 2: they turned it down; stop. Exit 3: it expired; offer to run it again. Exit 1: say what it printed.
-   - `node` not found ("command not found", "is not recognized"), or the script says this Node is too old: the plugin needs Node.js 18 or later on this computer, and Claude Code's own installer doesn't include it. Tell the person in two or three lines: install it (Windows: `winget install OpenJS.NodeJS.LTS`; macOS: `brew install node`; or the installer at https://nodejs.org/en/download), close and reopen the terminal, then run `claude "/agentorb:init"` again. Run the install yourself only if they ask. If they'd rather not install Node, offer to connect without the plugin: `claude plugin uninstall agentorb@agentorb`, then `claude mcp add --transport http agentorb https://app.agent-orb.com/api/mcp` and, in a new session, `/mcp` → agentorb → Authenticate.
+   - `node` still not found, or the script says this Node is too old: go back to step 0. If installing failed, offer the connection without the plugin: `claude plugin uninstall agentorb@agentorb`, then `claude mcp add --transport http agentorb https://app.agent-orb.com/api/mcp` and, in a new session, `/mcp` → agentorb → Authenticate.
    - Exit 4: the link was approved from another network; the output says by whom and into which workspace. Show that to the person and ask whether it was them. Only on a clear yes, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/connect.mjs" --accept`; otherwise say someone else may have the link and offer a new one. Never accept on your own.
    - A second agent on a repo that already has one (a marketer, a reviewer, a second builder) is `/agentorb:add-agent` from the main repo: its own folder beside the repo.
 2. If the output says the shell still sets `AGENTORB_KEY` to a retired key and names the lines, offer to remove those lines (show them first, edit only with a yes). Don't touch them otherwise.
