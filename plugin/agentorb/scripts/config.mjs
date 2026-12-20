@@ -16,7 +16,7 @@
  * Never prints the key.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
@@ -485,6 +485,49 @@ export function touchLive(root) {
     /* no marker yet (not a session-start'd repo): nothing to refresh */
   }
 }
+/* ---- new for you (0.43.1): the runner saw work for this agent while it stepped aside for your session. It leaves a
+   note with counts only (never a card's title or any board text: that is written by others and could carry
+   instructions), and the session's next prompt shows one fixed line, then deletes it. The agent reads the work itself
+   through my_work, where board text arrives as data. Only you can read the note (0600), written whole (temp + rename). */
+
+const NOTES = join(homedir(), ".claude", "agentorb", "notes");
+const noteOf = (root) => join(NOTES, `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`);
+/** A note older than this says nothing about now. */
+export const NOTE_MAX_MS = 6 * 60 * 60_000;
+const count = (v) => (Number.isInteger(v) && v > 0 && v < 1000 ? v : 0);
+
+export function leaveNote(root, reasons) {
+  try {
+    mkdirSync(NOTES, { recursive: true, mode: 0o700 });
+    const body = JSON.stringify({ at: Date.now(), messages: count(reasons?.messages), answers: count(reasons?.answers), work: reasons?.work === true, routines: count(reasons?.routines) });
+    const tmp = `${noteOf(root)}.${process.pid}.tmp`;
+    writeFileSync(tmp, body, { mode: 0o600 });
+    renameSync(tmp, noteOf(root));
+  } catch {
+    /* best effort */
+  }
+}
+
+/** The note for this repo, read once (deleted), or null when there is none or it is stale. */
+export function takeNote(root, now = Date.now()) {
+  const path = noteOf(root);
+  const j = readJson(path);
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    /* gone already */
+  }
+  if (!j || typeof j.at !== "number" || now - j.at > NOTE_MAX_MS) return null;
+  return { messages: count(j.messages), answers: count(j.answers), work: j.work === true, routines: count(j.routines) };
+}
+
+/** The fixed line the session sees: numbers only, words ours. */
+export function noteLine(n) {
+  const bits = [n.messages ? `${n.messages} ${n.messages === 1 ? "message" : "messages"}` : null, n.answers ? `${n.answers} ${n.answers === 1 ? "answer" : "answers"}` : null, n.work ? "a card to work" : null, n.routines ? `${n.routines} ${n.routines === 1 ? "routine" : "routines"} due` : null].filter(Boolean);
+  if (!bits.length) return null;
+  return `AgentOrb: new for this agent on the board while you were here (${bits.join(", ")}). Check it with my_work before going on, and tell the person in one line what it is.`;
+}
+
 /** Minutes since the open session's last sign of life, or null when none is open. */
 export function liveAgoMinutes(root) {
   try {

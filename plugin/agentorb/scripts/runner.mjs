@@ -17,7 +17,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
+import { leaveNote, LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
 import { planBlock, readPlan } from "./plan-guard.mjs";
 
 const me = session();
@@ -113,6 +113,8 @@ let quietSince = Date.now();
 // 0.43.0: the board's "Run anyway" (planOverrideUntil, ms), and the plan stop last told to the board.
 const engine = String(process.env.AGENTORB_ENGINE || me.link?.engine || "claude").toLowerCase() === "codex" ? "codex" : "claude";
 let override = 0;
+/** What the last note to your session was about (0.43.1): a new note only when it changes. */
+let noted = null;
 let toldPaused = undefined;
 /** What this machine's plan guard says now, as the board shows it on the agent's card (null: runs may start). */
 function pausedNow() {
@@ -230,6 +232,12 @@ while (!stopping) {
     // Board-only runs never get here: they can't touch your files.
     const ago = liveAgoMinutes(me.root) ?? 0;
     log(`work: ${a.why} "${a.what}", but you were active in this repo ${ago} min ago; the runner resumes ${Math.round(LIVE_MS / 60_000)} min after your last turn or tool call, or when the session closes. Checking again in 5 min`);
+    // 0.43.1: tell your session there's something new (counts only), once per new thing, so it doesn't wait for you.
+    const sig = JSON.stringify([a.why, a.what, a.reasons]);
+    if (sig !== noted) {
+      leaveNote(me.root, a.reasons);
+      noted = sig;
+    }
     await nap(jitter(5 * 60_000), { beat: true });
     continue;
   }
