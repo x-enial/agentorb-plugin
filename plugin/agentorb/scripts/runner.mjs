@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
+import { planBlock, readPlan } from "./plan-guard.mjs";
 
 const me = session();
 // A Builder's runs are board-only (config.mjs runMode): they can't change files, so they don't wait for you. Read
@@ -70,7 +71,7 @@ function stepAsideIfOutdated() {
  * back-off, your session) still asks the board once a minute, which is how the board knows the runner is on: it calls
  * a runner off after 6 minutes of silence and tells the person to set one up.
  */
-async function nap(ms, { beat = false } = {}) {
+async function nap(ms, { beat = false, untilOverride = false } = {}) {
   const end = Date.now() + ms;
   while (!stopping && Date.now() < end) {
     await sleep(Math.min(60_000, end - Date.now()));
@@ -80,6 +81,11 @@ async function nap(ms, { beat = false } = {}) {
       if (b.fatal) {
         log(`stopping: ${b.fatal}`);
         process.exit(1);
+      }
+      // 0.43.0: someone pressed "Run anyway" on the board while this waited out the plan stop.
+      if (untilOverride && override > Date.now() && !planBlock(readPlan(engine), Date.now(), override)) {
+        log("Run anyway from the board: going on past the plan's safety stop until the reset");
+        return;
       }
     }
   }
@@ -104,14 +110,28 @@ const IDLE_POLL_MS = 3 * 60_000;
 const IDLE_AFTER_MS = 30 * 60_000;
 let pulse = null;
 let quietSince = Date.now();
+// 0.43.0: the board's "Run anyway" (planOverrideUntil, ms), and the plan stop last told to the board.
+const engine = String(process.env.AGENTORB_ENGINE || me.link?.engine || "claude").toLowerCase() === "codex" ? "codex" : "claude";
+let override = 0;
+let toldPaused = undefined;
+/** What this machine's plan guard says now, as the board shows it on the agent's card (null: runs may start). */
+function pausedNow() {
+  const b = planBlock(readPlan(engine), Date.now(), override);
+  return b ? { window: b.window, used: Math.round(b.used * 1000) / 1000, until: b.until ?? null } : null;
+}
 async function wait() {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 30_000);
   try {
-    const res = await fetch(`${base}/api/agents/wait`, { method: "POST", signal: ctl.signal, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ...(me.link ? { project: me.link.project } : {}), once: true, ...(mode === "board-only" ? { boardOnly: true } : {}), ...(pulse ? { pulse } : {}) }) });
+    // The plan stop goes along only when it changed (and null once, when runs may start again).
+    const paused = pausedNow();
+    const tell = JSON.stringify(paused) !== JSON.stringify(toldPaused);
+    const res = await fetch(`${base}/api/agents/wait`, { method: "POST", signal: ctl.signal, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ...(me.link ? { project: me.link.project } : {}), once: true, ...(mode === "board-only" ? { boardOnly: true } : {}), ...(pulse ? { pulse } : {}), ...(tell ? { paused } : {}) }) });
     if (res.status === 401) return { fatal: "the key is invalid or revoked" };
     if (!res.ok) return { error: `HTTP ${res.status}` };
     const a = await res.json();
+    if (tell) toldPaused = paused;
+    override = Number(a?.planOverrideUntil) > Date.now() ? Number(a.planOverrideUntil) : 0;
     // The token goes with the kind of poll it came from (board-only or not); a new one, or none, replaces it.
     pulse = typeof a?.pulse === "string" ? a.pulse : null;
     if (a?.wake || a?.held) quietSince = Date.now();
@@ -127,7 +147,7 @@ const idlePoll = () => (Date.now() - quietSince >= IDLE_AFTER_MS ? IDLE_POLL_MS 
 
 function run() {
   return new Promise((resolve) => {
-    const child = spawn("bash", [join(here, "agentorb-run.sh")], { stdio: "inherit", env: { ...process.env, AGENTORB_RUN_EVERY: "0", AGENTORB_BOARD_ONLY: mode === "board-only" ? "1" : "0" } });
+    const child = spawn("bash", [join(here, "agentorb-run.sh")], { stdio: "inherit", env: { ...process.env, AGENTORB_RUN_EVERY: "0", AGENTORB_BOARD_ONLY: mode === "board-only" ? "1" : "0", AGENTORB_PLAN_OVERRIDE_UNTIL: String(override || "") } });
     child.on("exit", (code) => resolve(code ?? 0));
     child.on("error", (e) => (log(`run failed to start: ${e.message}`), resolve(1)));
   });
@@ -224,8 +244,8 @@ while (!stopping) {
     // The plan's window is spent (or the API is overloaded): wait for the reset instead of retrying into it.
     const until = outcome()?.retryAt ?? Date.now() + 30 * 60_000;
     const ms = Math.max(60_000, Math.min(until - Date.now(), 6 * 60 * 60_000));
-    log(`run hit the plan limit; waiting ${Math.round(ms / 60_000)} min, until it resets`);
-    await nap(jitter(ms, 0.05) + 30_000, { beat: true });
+    log(`run hit the plan limit; waiting ${Math.round(ms / 60_000)} min, until it resets (or "Run anyway" on the board)`);
+    await nap(jitter(ms, 0.05) + 30_000, { beat: true, untilOverride: true });
   } else if (code === 70) {
     // Died without a result: retry once soon; again, and it is something real, so back off and let the board show it.
     crashes += 1;

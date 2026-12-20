@@ -91,7 +91,8 @@ async function call(name, args = {}) {
 
 // Gate 0 (Nov 30): the plan is one for every runner on this machine. Past 60% of the 5-hour window or 85% of another that hasn't reset, or inside
 // a limit's wait, no run starts here, whichever agent last read it (plan-guard.mjs). The runner sleeps until then.
-const planStop = force ? null : planBlock(readPlan(engine));
+// 0.43.0: "Run anyway" on the board (the runner passes it on) lets this run past the safety stops until the reset.
+const planStop = force ? null : planBlock(readPlan(engine), Date.now(), Number(process.env.AGENTORB_PLAN_OVERRIDE_UNTIL) || 0);
 if (planStop) {
   log(`${job}: ${planStop.reason}; no run`);
   saveOutcome("limit", planStop.until);
