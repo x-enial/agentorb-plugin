@@ -9,11 +9,15 @@
  *  - One run at a time per engine: a run holds ~/.claude/agentorb/run-<engine>.lock (its pid) while Claude or Codex
  *    is working, so several runners can't start together on the same last reading. A lock whose process is gone, or
  *    older than the longest run, is stale and taken over.
+ *  - One look a day while stopped (0.43.2): Anthropic resets limits early now and then, and only a run brings a new
+ *    reading, so stopped runners sat on the old one until its reset time (Dec 21 2026: 94% from Friday, really 0%).
+ *    When the reading is a day old, one runner on the machine asks Claude for the current one (checkPlan).
  *
  * Best effort throughout: a file that can't be read or written never stops a run on its own.
  */
+import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const PLAN_STOP = 0.85;
@@ -28,6 +32,8 @@ const stopAt = (w) => (/^5 hours?$/i.test(String(w?.name ?? "")) ? FIVE_HOUR_STO
 const FRESH_MS = 5 * 60 * 60_000;
 /** Longer than any run (agentorb-run.sh caps a run at 20 minutes). */
 const LOCK_STALE_MS = 30 * 60_000;
+/** How old the reading (or the last try at a new one) must be before a stopped runner looks again. */
+export const CHECK_EVERY_MS = 24 * 60 * 60_000;
 
 const dir = () => join(homedir(), ".claude", "agentorb");
 const planFile = (engine) => join(dir(), `plan-${engine}.json`);
@@ -70,6 +76,78 @@ export function planBlock(plan, now = Date.now(), overrideUntil = 0) {
     if (live) return { reason: `plan usage: ${w.name} is at ${Math.round(w.used * 100)}% (one plan, shared by every runner on this machine)`, until: w.resetsAt ?? (plan.at ?? now) + FRESH_MS, window: String(w.name), used: w.used };
   }
   return null;
+}
+
+const NAMES = { five_hour: "5 hours", seven_day: "7 days", seven_day_opus: "7 days (Opus)", seven_day_sonnet: "7 days (Sonnet)" };
+/** The plan windows in Claude Code's rate_limit_event, as the board and the plan file keep them; null when it has none. */
+export function windowsOf(info) {
+  const windows = Object.entries(info?.unifiedWindows || {})
+    .filter(([, v]) => v && Number.isFinite(v.utilization))
+    .map(([k, v]) => ({ name: NAMES[k] || k.replace(/_/g, " "), used: Math.max(0, Math.min(1, v.utilization)), resetsAt: Number.isFinite(v.resetsAt) ? v.resetsAt * 1000 : null }));
+  return windows.length ? windows : null;
+}
+
+/** Is a stopped runner's daily look due? Only while the plan stops it, a day after the last reading or try. */
+export function planCheckDue(plan, now = Date.now()) {
+  return !!planBlock(plan, now) && now - Math.max(plan.at ?? 0, plan.checkedAt ?? 0) >= CHECK_EVERY_MS;
+}
+
+/**
+ * The smallest request that brings the plan's windows back: one word from Haiku, no tools, no settings, plugins or MCP
+ * servers, from the temp folder (so no repo's hooks or instructions load). Resolves to { windows, rejected } or null.
+ */
+function askClaude() {
+  return new Promise((done) => {
+    let out = "";
+    const child = spawn("claude", ["-p", "Reply with OK.", "--model", "haiku", "--tools", "", "--max-turns", "1", "--system-prompt", "Reply with OK.", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose"], { cwd: tmpdir(), stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, AGENTORB_HEADLESS: "1" } });
+    const t = setTimeout(() => child.kill(), 60_000);
+    child.stdout.on("data", (d) => (out += d));
+    child.on("error", () => (clearTimeout(t), done(null)));
+    child.on("close", () => {
+      clearTimeout(t);
+      let seen = null;
+      for (const line of out.split("\n")) {
+        try {
+          const o = JSON.parse(line);
+          const windows = o.type === "rate_limit_event" ? windowsOf(o.rate_limit_info) : null;
+          if (windows) seen = { windows, rejected: /rejected/i.test(o.rate_limit_info.status || "") };
+        } catch {
+          /* not a JSON line */
+        }
+      }
+      done(seen);
+    });
+  });
+}
+
+/**
+ * The daily look, once per machine: the first stopped runner to find it due takes the run slot, marks the try (so a
+ * failed one isn't repeated until tomorrow) and writes what it saw for all of them. Resolves to the new windows, or
+ * null (not due, a run is going, or no answer). Claude only: Codex reports no plan windows.
+ */
+export async function checkPlan(engine, { now = Date.now(), ask = askClaude } = {}) {
+  if (engine !== "claude" || !planCheckDue(readPlan(engine), now)) return null;
+  const release = takeRunSlot(engine, now);
+  if (!release) return null;
+  try {
+    const plan = readPlan(engine);
+    if (!planCheckDue(plan, now)) return null; // another runner looked while this one got here
+    writeFileSync(planFile(engine), JSON.stringify({ ...plan, checkedAt: now }));
+    const seen = await ask();
+    if (!seen?.windows?.length) return null;
+    // Still refused: a limit's wait stays as it was.
+    writePlan(engine, { windows: seen.windows, limitUntil: seen.rejected && plan.limitUntil > now ? plan.limitUntil : undefined }, now);
+    return seen.windows;
+  } catch {
+    return null;
+  } finally {
+    release();
+  }
+}
+
+/** The machine's reading when it is recent enough to correct the board's older one (0.43.2), else null. */
+export function freshWindows(plan, now = Date.now()) {
+  return plan?.windows?.length && now - (plan.at ?? 0) < FRESH_MS && !planBlock(plan, now) ? plan.windows : null;
 }
 
 function alive(pid) {

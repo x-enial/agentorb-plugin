@@ -23,7 +23,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOARD_ONLY_PROMPT, BOARD_TOOL_RE, boardOnlyArgs, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
-import { isBoardWorkRoutine, planBlock, readPlan, takeRunSlot, writePlan } from "./plan-guard.mjs";
+import { freshWindows, isBoardWorkRoutine, planBlock, readPlan, takeRunSlot, windowsOf, writePlan } from "./plan-guard.mjs";
 
 // This repo's own agent (.agentorb.local.json) or AGENTORB_KEY; this repo's board only (.agentorb.json).
 const me = session();
@@ -106,8 +106,14 @@ if (w?.onHold && !force) {
   process.exit(0);
 }
 if (w && w.autopilotPaused && /plan usage/.test(w.autopilotPaused) && !force) {
-  log(`${job}: ${w.autopilotPaused}; no run`);
-  process.exit(0);
+  // 0.43.2: the board keeps each agent's own last reading. When this machine has a recent one with room (the limit was
+  // reset early), the board gets it and the run goes on.
+  const fresh = freshWindows(readPlan(engine));
+  if (!fresh || !(await call("report_run", { windows: fresh }))) {
+    log(`${job}: ${w.autopilotPaused}; no run`);
+    process.exit(0);
+  }
+  log(`${job}: the board had an older plan reading (${w.autopilotPaused}); sent it the current one, going on`);
 }
 // Routines (0042): a due routine of this agent runs before ordinary work, one per run, as its own job.
 let routine = null;
@@ -156,7 +162,6 @@ function stepOf(use) {
   return { tool, hint: hint ? String(hint).replace(/\s+/g, " ").slice(0, 120) : undefined };
 }
 
-const NAMES = { five_hour: "5 hours", seven_day: "7 days", seven_day_opus: "7 days (Opus)", seven_day_sonnet: "7 days (Sonnet)" };
 const seen = { steps: [], windows: null, status: null, result: "", error: false, boardDenied: false };
 function read(line) {
   let o;
@@ -167,11 +172,7 @@ function read(line) {
   }
   if (o.type === "assistant" && Array.isArray(o.message?.content)) for (const c of o.message.content) if (c?.type === "tool_use") seen.steps.push(stepOf(c));
   if (o.type === "rate_limit_event" && o.rate_limit_info) {
-    const uw = o.rate_limit_info.unifiedWindows || {};
-    const windows = Object.entries(uw)
-      .filter(([, v]) => v && Number.isFinite(v.utilization))
-      .map(([k, v]) => ({ name: NAMES[k] || k.replace(/_/g, " "), used: Math.max(0, Math.min(1, v.utilization)), resetsAt: Number.isFinite(v.resetsAt) ? v.resetsAt * 1000 : null }));
-    if (windows.length) seen.windows = windows;
+    seen.windows = windowsOf(o.rate_limit_info) ?? seen.windows;
     seen.status = o.rate_limit_info.status || seen.status;
   } else if (o.type === "result") {
     seen.result = typeof o.result === "string" ? o.result : "";

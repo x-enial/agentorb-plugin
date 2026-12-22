@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { leaveNote, LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
-import { planBlock, readPlan } from "./plan-guard.mjs";
+import { checkPlan, planBlock, readPlan } from "./plan-guard.mjs";
 
 const me = session();
 // A Builder's runs are board-only (config.mjs runMode): they can't change files, so they don't wait for you. Read
@@ -69,13 +69,23 @@ function stepAsideIfOutdated() {
 /**
  * A wait that ends early to step aside for a new version, or on SIGTERM. `beat`: a long wait (plan limit, crash
  * back-off, your session) still asks the board once a minute, which is how the board knows the runner is on: it calls
- * a runner off after 6 minutes of silence and tells the person to set one up.
+ * a runner off after 6 minutes of silence and tells the person to set one up. `untilOpen`: a plan stop's wait, which
+ * ends early (and returns true) when the plan opens: "Run anyway" on the board, or a new reading with room in it.
  */
-async function nap(ms, { beat = false, untilOverride = false } = {}) {
+async function nap(ms, { beat = false, untilOpen = false } = {}) {
   const end = Date.now() + ms;
   while (!stopping && Date.now() < end) {
     await sleep(Math.min(60_000, end - Date.now()));
     stepAsideIfOutdated();
+    if (untilOpen && !stopping && Date.now() < end) {
+      // 0.43.2: limits get reset early. Once a day, one runner on this machine asks for the current reading.
+      const saw = await checkPlan(engine);
+      if (saw) log(`daily plan check: ${saw.map((w) => `${w.name} at ${Math.round(w.used * 100)}%`).join(", ")}`);
+      if (!planBlock(readPlan(engine))) {
+        log("the plan has room again: going on");
+        return true;
+      }
+    }
     if (beat && Date.now() < end) {
       const b = await wait();
       if (b.fatal) {
@@ -83,9 +93,9 @@ async function nap(ms, { beat = false, untilOverride = false } = {}) {
         process.exit(1);
       }
       // 0.43.0: someone pressed "Run anyway" on the board while this waited out the plan stop.
-      if (untilOverride && override > Date.now() && !planBlock(readPlan(engine), Date.now(), override)) {
+      if (untilOpen && override > Date.now() && !planBlock(readPlan(engine), Date.now(), override)) {
         log("Run anyway from the board: going on past the plan's safety stop until the reset");
-        return;
+        return true;
       }
     }
   }
@@ -253,7 +263,11 @@ while (!stopping) {
     const until = outcome()?.retryAt ?? Date.now() + 30 * 60_000;
     const ms = Math.max(60_000, Math.min(until - Date.now(), 6 * 60 * 60_000));
     log(`run hit the plan limit; waiting ${Math.round(ms / 60_000)} min, until it resets (or "Run anyway" on the board)`);
-    await nap(jitter(ms, 0.05) + 30_000, { beat: true, untilOverride: true });
+    // The plan opened early: the work it stopped is no repeat, so it starts now instead of backing off 15 minutes.
+    if (await nap(jitter(ms, 0.05) + 30_000, { beat: true, untilOpen: true })) {
+      last = "";
+      repeats = 0;
+    }
   } else if (code === 70) {
     // Died without a result: retry once soon; again, and it is something real, so back off and let the board show it.
     crashes += 1;
