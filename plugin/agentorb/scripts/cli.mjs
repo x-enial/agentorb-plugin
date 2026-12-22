@@ -100,9 +100,9 @@ if (cmd === "connect") {
   if (!["claude", "codex"].includes(engine)) say("agentorb engine claude|codex");
   else say(setEngine(engine) ? `This folder's runs use ${engine}.` : "This folder isn't linked yet: run connect first.");
 } else if (cmd === "runner") {
-  process.exit(node("runner-setup.mjs", args[0] === "on" ? ["install", ...args.slice(1)] : args[0] === "off" ? ["uninstall"] : ["status"]));
+  process.exit(node("runner-setup.mjs", args[0] === "on" ? ["install", ...args.slice(1)] : args[0] === "off" ? ["uninstall"] : args[0] === "keep-wsl" ? args : ["status"]));
 } else if (cmd === "run") {
-  process.exit(spawnSync("bash", [join(stableScripts(), "agentorb-run.sh"), ...args], { stdio: "inherit" }).status ?? 1);
+  process.exit(spawnSync(process.execPath, [join(stableScripts(), "agentorb-run.mjs"), ...args], { stdio: "inherit" }).status ?? 1);
 } else {
   say(`AgentOrb ${version}`);
   say("  connect [--engine claude|codex] [--no-runner]   link this folder to its board (approve in your browser);");
@@ -110,6 +110,7 @@ if (cmd === "connect") {
   say("  add-agent --role <role> [--name \"…\"] [--engine codex]   another agent on this codebase, beside the repo");
   say("  engine claude|codex               which agent this folder's runs start");
   say("  runner on | off | status          the background runner for this folder");
+  say("  runner keep-wsl on | off          WSL only: keep it running with no window open");
   say("  run                               one run now");
   process.exit(cmd ? 1 : 0);
 }

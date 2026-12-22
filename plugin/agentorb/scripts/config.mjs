@@ -36,6 +36,19 @@ export function posixPath(p) {
   return existsSync(wsl) ? wsl : p;
 }
 
+/** The system this runs on: "linux", "wsl", "darwin" or "win32" (AGENTORB_RUNNER_PLATFORM: for tests). */
+export function systemName() {
+  if (process.env.AGENTORB_RUNNER_PLATFORM) return process.env.AGENTORB_RUNNER_PLATFORM;
+  if (process.platform === "win32" || process.platform === "darwin") return process.platform;
+  if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) return "wsl";
+  try {
+    if (/microsoft|wsl/i.test(readFileSync("/proc/version", "utf8"))) return "wsl";
+  } catch {
+    /* not readable: plain Linux */
+  }
+  return "linux";
+}
+
 export function startDir() {
   // The headers helper: Claude Code may hand it a CLAUDE_PROJECT_DIR that isn't the session's folder (seen on 2.1.286:
   // set, yet the helper found no board there and sent an empty key). There the session's folder comes from the

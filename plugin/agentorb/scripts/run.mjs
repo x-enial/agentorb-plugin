@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOARD_ONLY_PROMPT, BOARD_TOOL_RE, boardOnlyArgs, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
+import { endTree, engineCommand } from "./engine.mjs";
 import { freshWindows, isBoardWorkRoutine, planBlock, readPlan, takeRunSlot, windowsOf, writePlan } from "./plan-guard.mjs";
 
 // This repo's own agent (.agentorb.local.json) or AGENTORB_KEY; this repo's board only (.agentorb.json).
@@ -43,7 +44,7 @@ const force = own.includes("--force");
 const engine = String(process.env.AGENTORB_ENGINE || me.link?.engine || "claude").toLowerCase() === "codex" ? "codex" : "claude";
 const log = (s) => process.stderr.write(`${new Date().toISOString()} ${s}\n`);
 
-/** What the runner reads after this script ends (it starts it through agentorb-run.sh): the kind, and when to retry. */
+/** What the runner reads after this script ends (it starts it through agentorb-run.mjs): the kind, and when to retry. */
 function saveOutcome(kind, retryAt) {
   try {
     const dir = join(homedir(), ".claude", "agentorb", "runs");
@@ -226,7 +227,8 @@ const tell = (body) => {
 const releaseSlot = force ? () => {} : takeRunSlot(engine);
 if (!releaseSlot) {
   log(`${job}: another run on this machine is going (one at a time, so they can't overrun the plan together); no run now`);
-  process.exit(0);
+  // 76: the runner tries again when the other run ends, and doesn't count this as a run that got nowhere (0.43.3).
+  process.exit(process.env.AGENTORB_FROM_RUNNER === "1" ? 76 : 0);
 }
 process.on("exit", releaseSlot);
 const every = Number(process.env.AGENTORB_RUN_EVERY);
@@ -259,7 +261,7 @@ const codeDirs = (() => {
   try {
     const j = JSON.parse(readFileSync(join(process.cwd(), ".claude", "settings.json"), "utf8"));
     const p = j.permissions ?? {};
-    const norm = (d) => resolve(String(d)).replace(/[\\/]+$/, "");
+    const norm = (d) => resolve(String(d)).replace(/\\/g, "/").replace(/\/+$/, "");
     // Edit(/path/**), Write(/path/**) or Edit(/path): a rule whose path is the folder or one above it.
     const denied = (p.deny ?? []).filter((r) => typeof r === "string").map((r) => /^(?:Edit|Write)\((.+)\)$/.exec(r)?.[1]).filter(Boolean).map((x) => norm(x.replace(/\/\*\*?$/, "")));
     return (p.additionalDirectories ?? []).filter((d) => typeof d === "string").map((d) => ({ dir: d, readOnly: denied.some((x) => norm(d) === x || norm(d).startsWith(x + "/")) }));
@@ -296,13 +298,15 @@ const codexArgs = () => [
 const env = { ...process.env, AGENTORB_HEADLESS: "1", AGENTORB_KEY: key, GIT_OPTIONAL_LOCKS: "0", ...(boardOnly ? { AGENTORB_BOARD_ONLY: "1" } : {}) };
 const claudeArgs = boardOnly ? [...boardOnlyArgs(rest), "--append-system-prompt", BOARD_ONLY_PROMPT] : rest;
 if (boardOnly) log(`${job}: board-only run (no file changes; code cards are prepared and labelled Code for your session)`);
-const child =
-  engine === "codex"
-    ? spawn("codex", codexArgs(), { stdio: ["ignore", "pipe", "inherit"], env })
-    : spawn("claude", ["-p", prompt, ...claudeArgs, ...addDirs, "--output-format", "stream-json", "--verbose"], { stdio: ["ignore", "pipe", "inherit"], env });
+const [program, first] = engineCommand(engine);
+const child = spawn(program, [...first, ...(engine === "codex" ? codexArgs() : ["-p", prompt, ...claudeArgs, ...addDirs, "--output-format", "stream-json", "--verbose"])], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true, env });
+// The time cap, kept here on Windows (agentorb-run.mjs passes --minutes): no signal from outside reaches this process.
+let outOfTime = false;
+const minutes = Number(opt("minutes", 0));
+if (minutes > 0) setTimeout(() => ((outOfTime = true), endTree(child)), minutes * 60_000).unref();
 const parse = engine === "codex" ? readCodex : read;
 // The routine's ring on the card is the routine's own name (routine_done keeps it); the run itself reports under "routine".
-for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => child.kill(sig));
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => (process.platform === "win32" ? endTree(child) : child.kill(sig)));
 let buf = "";
 child.stdout.on("data", (d) => {
   buf += d;
@@ -327,7 +331,7 @@ if (seen.boardDenied) {
 }
 const ok = code === 0 && !seen.error;
 const limitHit = /rejected/i.test(seen.status || "") || /usage limit|rate.?limit|\b429\b|overloaded|\b529\b|quota|credit balance/i.test(seen.result || "");
-const kind = ok ? "ok" : code === 143 || code === 124 ? "timeout" : limitHit ? "limit" : seen.result && seen.error ? "logic" : "crash";
+const kind = outOfTime ? "timeout" : ok ? "ok" : code === 143 || code === 124 ? "timeout" : limitHit ? "limit" : seen.result && seen.error ? "logic" : "crash";
 const resets = (seen.windows || []).filter((w) => w.resetsAt && w.used >= 0.95).map((w) => w.resetsAt);
 const retryAt = kind === "limit" ? (resets.length ? Math.min(...resets) : Date.now() + 30 * 60_000) : undefined;
 clearInterval(stepTimer);

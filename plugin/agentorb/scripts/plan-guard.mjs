@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { engineCommand } from "./engine.mjs";
 
 export const PLAN_STOP = 0.85;
 /**
@@ -30,7 +31,7 @@ export const FIVE_HOUR_STOP = 0.6;
 const stopAt = (w) => (/^5 hours?$/i.test(String(w?.name ?? "")) ? FIVE_HOUR_STOP : PLAN_STOP);
 /** A reading older than this (with no reset time) says nothing about now. */
 const FRESH_MS = 5 * 60 * 60_000;
-/** Longer than any run (agentorb-run.sh caps a run at 20 minutes). */
+/** Longer than any run (agentorb-run.mjs caps a run at 20 minutes). */
 const LOCK_STALE_MS = 30 * 60_000;
 /** How old the reading (or the last try at a new one) must be before a stopped runner looks again. */
 export const CHECK_EVERY_MS = 24 * 60 * 60_000;
@@ -99,7 +100,8 @@ export function planCheckDue(plan, now = Date.now()) {
 function askClaude() {
   return new Promise((done) => {
     let out = "";
-    const child = spawn("claude", ["-p", "Reply with OK.", "--model", "haiku", "--tools", "", "--max-turns", "1", "--system-prompt", "Reply with OK.", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose"], { cwd: tmpdir(), stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, AGENTORB_HEADLESS: "1" } });
+    const [cmd, first] = engineCommand("claude");
+    const child = spawn(cmd, [...first, "-p", "Reply with OK.", "--model", "haiku", "--tools", "", "--max-turns", "1", "--system-prompt", "Reply with OK.", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose"], { cwd: tmpdir(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env: { ...process.env, AGENTORB_HEADLESS: "1" } });
     const t = setTimeout(() => child.kill(), 60_000);
     child.stdout.on("data", (d) => (out += d));
     child.on("error", () => (clearTimeout(t), done(null)));
@@ -156,6 +158,16 @@ function alive(pid) {
     return true;
   } catch (e) {
     return e?.code === "EPERM";
+  }
+}
+
+/** Is another run on this machine holding the slot? A look at one local file, so a waiting runner can ask often. */
+export function runSlotBusy(engine, now = Date.now()) {
+  try {
+    const held = JSON.parse(readFileSync(lockFile(engine), "utf8"));
+    return alive(held.pid) && now - (held.at ?? 0) < LOCK_STALE_MS;
+  } catch {
+    return false;
   }
 }
 

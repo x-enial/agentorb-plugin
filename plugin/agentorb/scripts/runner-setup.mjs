@@ -3,10 +3,11 @@
  * Set up the background runner (runner.mjs) for this folder, so its agent works while nobody is here: it picks up
  * work, messages and due routines. Run by /agentorb:init (after connecting) and /agentorb:runner.
  *
- *   node runner-setup.mjs status | install [--replace] | uninstall
+ *   node runner-setup.mjs status | install [--replace] | uninstall | keep-wsl on|off
  *
  * - Linux and WSL: one crontab line per folder, every minute, kept to one runner by flock, marked with a trailing
- *   `# agentorb-runner <folder>` comment. Every other line is left exactly as it is.
+ *   `# agentorb-runner <folder>` comment. Every other line is left exactly as it is. On WSL, `keep-wsl on` adds a
+ *   Windows logon task that keeps the distro running with no window open (only when asked).
  * - macOS: a LaunchAgent (~/Library/LaunchAgents/com.agentorb.runner.<hash>.plist), KeepAlive, loaded with launchctl.
  * - Windows (native, no WSL): a Task Scheduler task (schtasks): at logon and every minute, never two at once.
  *
@@ -20,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync,
 import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runMode, session, writeCodeOnItsOwn } from "./config.mjs";
+import { runMode, session, systemName, writeCodeOnItsOwn } from "./config.mjs";
 
 const say = (s = "") => process.stdout.write(s + "\n");
 const here = dirname(fileURLToPath(import.meta.url));
@@ -41,21 +42,7 @@ const inHome = resolve(pluginRoot).startsWith(resolve(homeRunnerDir) + sep);
 // How to turn it off, in the words of the tool that runs here: Claude Code's command, or the CLI for a Codex folder.
 const offLine = me.link?.engine === "codex" ? "Turn it off with npx -y github:x-enial/agentorb-plugin runner off, in this folder." : "Turn it off with /agentorb:runner off.";
 
-function platform() {
-  const forced = process.env.AGENTORB_RUNNER_PLATFORM;
-  if (forced) return forced;
-  if (process.platform === "win32") return "win32";
-  if (process.platform === "darwin") return "darwin";
-  if (process.platform === "linux") {
-    if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) return "wsl";
-    try {
-      if (/microsoft|wsl/i.test(readFileSync("/proc/version", "utf8"))) return "wsl";
-    } catch {
-      /* not readable: plain Linux */
-    }
-  }
-  return "linux";
-}
+const platform = systemName;
 
 /** Run a tool; { ok, out, err, missing } (missing: the tool isn't installed). Never throws. */
 function tool(cmd, args, input) {
@@ -178,18 +165,109 @@ function cronRunning() {
   }
 }
 
+/** Does systemd run this distro? Then an enabled cron starts with it. */
+function systemdHere() {
+  try {
+    return readFileSync("/proc/1/comm", "utf8").trim() === "systemd";
+  } catch {
+    return false;
+  }
+}
+
 function wslCronNote() {
   if (platform() !== "wsl") return;
   const up = cronRunning();
-  let systemd = false;
-  try {
-    systemd = readFileSync("/proc/1/comm", "utf8").trim() === "systemd";
-  } catch {
-    /* unknown */
-  }
+  const systemd = systemdHere();
   if (up === true) say(`cron is running in this WSL distro.${systemd ? "" : " WSL doesn't start it again after a restart: run `sudo service cron start` each time, or turn on systemd in /etc/wsl.conf ([boot] systemd=true) and `sudo systemctl enable cron`."}`);
   else if (up === false) say(`cron is NOT running in this WSL distro, so the runner won't start. Start it: ${systemd ? "`sudo systemctl enable --now cron`" : "`sudo service cron start` (and again after each WSL restart; or turn on systemd in /etc/wsl.conf, [boot] systemd=true, then `sudo systemctl enable cron`)"}.`);
-  say("The runner only runs while WSL is up (a WSL terminal open, or WSL kept running).");
+  const kept = keeperState();
+  if (kept.installed) say(`It works while you're signed in to Windows, with no WSL window open: Windows keeps WSL running (Task Scheduler task "${keeperName}"${kept.running ? "" : "; not running right now, it starts when you next sign in"}).`);
+  else say(`It works while WSL is running, and WSL shuts down soon after its last window closes. To keep WSL running in the background: ${keepLine("on")}`);
+}
+
+/** When the runner works, in one line, for the systems where nothing else needs saying (0.43.3). */
+const WORKS_WHEN = {
+  linux: "It works whenever this computer is on, with no window open.",
+  darwin: "It works while you're logged in and the Mac is awake, with no window open.",
+  win32: "It works while you're signed in to Windows and the PC is awake, with no window open.",
+};
+
+/* ---------------------------------------------------------------- WSL: keep it running (0.43.3, opt-in) */
+
+/**
+ * WSL shuts a distro down soon after its last window closes, and the runner with it. Only when the person asks, a
+ * Windows logon task holds one idle command open in the distro, which keeps it (and cron) up. One task per distro,
+ * shared by every folder's runner here; it needs no admin rights, and nothing in WSL's own settings changes.
+ */
+const distro = process.env.WSL_DISTRO_NAME || "";
+const keeperName = `AgentOrb keep WSL running (${distro})`;
+const keepLine = (on) => (me.link?.engine === "codex" ? `npx -y github:x-enial/agentorb-plugin runner keep-wsl ${on}` : `/agentorb:runner keep-wsl ${on}`);
+/** A Windows program: by its full path, since a WSL shell may not have Windows' folders on its PATH. */
+const winTool = (name) => (existsSync(`/mnt/c/Windows/System32/${name}`) ? `/mnt/c/Windows/System32/${name}` : name);
+const winSchtasks = () => process.env.AGENTORB_SCHTASKS || winTool("schtasks.exe");
+
+function keeperState() {
+  if (platform() !== "wsl" || !distro) return { installed: false };
+  const r = tool(winSchtasks(), ["/Query", "/TN", keeperName, "/FO", "LIST"]);
+  if (r.missing) return { missing: true, installed: false };
+  return r.ok ? { installed: true, running: /^Status:\s*Running/im.test(r.out) } : { installed: false };
+}
+
+function keeperXml(user) {
+  const cmd = `& "$env:SystemRoot\\System32\\wsl.exe" -d '${distro.replace(/'/g, "''")}' --exec sleep infinity`;
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Keeps WSL (${xml(distro)}) running in the background, so AgentOrb's runners there keep working with no WSL window open. Turn it off with ${xml(keepLine("off"))}</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${xml(user)}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>${xml(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>powershell.exe</Command>
+      <Arguments>${xml(`-NoProfile -NonInteractive -WindowStyle Hidden -Command ${cmd}`)}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`;
+}
+
+function keepWsl(on) {
+  if (platform() !== "wsl") return say("AgentOrb: this is only for WSL. " + (WORKS_WHEN[platform()] ?? "")), 1;
+  if (!distro) return say("AgentOrb: this WSL distro's name isn't known here (WSL_DISTRO_NAME). Run this from a WSL terminal."), 1;
+  const s = keeperState();
+  if (s.missing) return say("AgentOrb: Windows' Task Scheduler can't be reached from this WSL distro (Windows programs are turned off in it), so nothing changed."), 1;
+  if (on === null) return wslCronNote(), 0;
+  if (!on) {
+    if (!s.installed) return say("Windows isn't keeping WSL running for AgentOrb; nothing to remove."), 0;
+    tool(winSchtasks(), ["/End", "/TN", keeperName]);
+    const r = tool(winSchtasks(), ["/Delete", "/TN", keeperName, "/F"]);
+    if (!r.ok) return say(`AgentOrb: couldn't remove the Windows task "${keeperName}" (${r.err || r.status}). Remove it in Task Scheduler.`), 1;
+    return say(`Removed the Windows task "${keeperName}". WSL shuts down soon after its last window closes again, and the runner with it.`), 0;
+  }
+  const user = (process.env.AGENTORB_WINDOWS_USER || tool(winTool("whoami.exe"), []).out).trim();
+  if (!user) return say("AgentOrb: couldn't read your Windows user name, so nothing changed."), 1;
+  const file = join(home, ".claude", "agentorb", "bin", "keep-wsl.xml");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keeperXml(user), "utf16le")]));
+  const path = tool("wslpath", ["-w", file]).out.trim() || file;
+  const r = tool(winSchtasks(), ["/Create", "/TN", keeperName, "/XML", path, "/F"]);
+  rmSync(file, { force: true });
+  if (!r.ok) return say(`AgentOrb: Windows' Task Scheduler didn't take the task (${r.err || r.status}). Nothing changed.`), 1;
+  if (!s.running) tool(winSchtasks(), ["/Run", "/TN", keeperName]);
+  say(`WSL (${distro}) stays running from now on: a Windows task, "${keeperName}", starts it when you sign in to Windows and holds it open. It uses some memory all the time. Turn it off with ${keepLine("off")}`);
+  if (!systemdHere()) {
+    say("One more step, or the runner won't come back after a restart: this distro doesn't start cron by itself. Add these two lines to /etc/wsl.conf (it needs sudo):");
+    say("  [boot]");
+    say("  systemd=true");
+    say("Then run `sudo systemctl enable cron` after restarting WSL (`wsl --shutdown` in a Windows terminal, which closes every WSL window).");
+  } else if (cronRunning() === false) say("cron isn't running here, so the runner won't start: `sudo systemctl enable --now cron`.");
+  return 0;
 }
 
 /** The runner process for this folder on Linux: its pid (a node runner.mjs whose working folder is this one). */
@@ -262,6 +340,7 @@ function cronInstall(replace) {
   if (!inCache && !inHome) say(`Note: this plugin isn't in Claude Code's plugin cache, so the line points at ${here} directly; updates elsewhere won't be picked up.`);
   if (!which("claude")) say("Note: `claude` isn't on your PATH here, so runs can't start. Install Claude Code or add it to PATH, then run install again.");
   say(`Log: ${logFile}`);
+  if (WORKS_WHEN[platform()]) say(WORKS_WHEN[platform()]);
   wslCronNote();
   say(offLine);
   return 0;
@@ -277,6 +356,11 @@ function cronUninstall() {
     if (err) return say(`AgentOrb: couldn't write your crontab (${err}). Nothing changed.`), 1;
     say(`Background runner for ${folder}: removed its crontab line. Your other lines are unchanged.`);
   } else say(`Background runner for ${folder}: no managed crontab line; nothing to remove.`);
+  // Windows keeps WSL up for the runners: the last one out takes that with it.
+  if (keeperState().installed) {
+    if (tab.lines.some((l) => !ours(l) && !/^\s*#/.test(l) && l.includes("runner.mjs"))) say(`Windows still keeps WSL running for your other runners here (${keepLine("off")} stops that).`);
+    else keepWsl(false);
+  }
   const hand = tab.lines.filter(handMade);
   if (hand.length) say("A runner line you added by hand for this folder is still in your crontab (left as it is); remove it with `crontab -e` to stop it for good.");
   const pid = linuxRunnerPid();
@@ -402,6 +486,7 @@ function launchdInstall() {
   }
   if (!which("claude")) say("Note: `claude` isn't on your PATH here, so runs can't start. Install Claude Code, then run install again.");
   say(`Log: ${logFile}`);
+  say(WORKS_WHEN.darwin);
   say(offLine);
   return 0;
 }
@@ -486,7 +571,6 @@ function taskStatus() {
 
 function taskInstall() {
   if (!keyCheck()) return 1;
-  if (!which("bash")) say("Note: the runner starts each run with bash (Git for Windows provides it), and bash isn't on your PATH. Install Git for Windows, or use the plugin from WSL instead.");
   writeLauncher();
   mkdirSync(logDir, { recursive: true });
   const want = taskXml();
@@ -500,7 +584,10 @@ function taskInstall() {
   say(`Background runner for ${folder}: ${s.installed ? "already installed (task refreshed)" : `installed (Task Scheduler task "${taskName}")`}. It runs at logon and is checked every minute, one at a time.`);
   say("It takes work, messages and due routines, and holds off while you're active in this folder (it resumes 10 minutes after your last turn or tool call, or as soon as the session closes).");
   if (!which("claude")) say("Note: `claude` isn't on your PATH here, so runs can't start. Install Claude Code, then run install again.");
+  // 0.43.3: runs start with node, not bash. Claude Code itself uses Git's shell for its commands.
+  if (!which("git")) say("Note: Git for Windows isn't on your PATH. Runs start without it, but Claude Code needs it to run shell commands here.");
   say(`Log: ${logFile}`);
+  say(WORKS_WHEN.win32);
   say(offLine);
   return 0;
 }
@@ -562,12 +649,14 @@ if (cmd === "code") {
   say("The runner picks this up within a minute; no restart needed.");
   process.exit(0);
 }
+// `keep-wsl on|off`: should Windows keep this WSL distro running, so the runner works with no window open? Opt-in.
+if (cmd === "keep-wsl") process.exit(keepWsl(flags[0] === "on" ? true : flags[0] === "off" ? false : null));
 const p = platform();
 const impl = p === "darwin" ? { status: launchdStatus, install: launchdInstall, uninstall: launchdUninstall } : p === "win32" ? { status: taskStatus, install: taskInstall, uninstall: taskUninstall } : { status: cronStatus, install: () => cronInstall(flags.includes("--replace")), uninstall: cronUninstall };
 const alias = { on: "install", off: "uninstall", remove: "uninstall" };
 const run = impl[alias[cmd] ?? cmd];
 if (!run) {
-  say("Usage: runner-setup.mjs status | install [--replace] | uninstall | code [on|off]");
+  say("Usage: runner-setup.mjs status | install [--replace] | uninstall | code [on|off] | keep-wsl [on|off]");
   process.exit(1);
 }
 if (!me.link) say(`Note: ${folder} isn't linked to a board yet (.agentorb.json); /agentorb:init connects it.`);

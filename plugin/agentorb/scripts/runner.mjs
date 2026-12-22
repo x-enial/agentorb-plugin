@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * AgentOrb runner: keeps one connection OUT to the board (POST /api/agents/wait, a long poll) and starts the usual
- * scheduled run (agentorb-run.sh: one short headless Claude Code session, its lock, time cap and tool allowlist) the
+ * scheduled run (agentorb-run.mjs: one short headless Claude Code session, its lock, time cap and tool allowlist) the
  * moment the board says there is work. Replaces the polling cron: no inbound ports, nothing exposed, work starts in
  * seconds. Uses your Claude subscription, like the cron did. Hold the agent in Settings → Agents to stop it taking work.
  *
@@ -17,8 +17,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { leaveNote, LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, waitsForPerson } from "./config.mjs";
-import { checkPlan, planBlock, readPlan } from "./plan-guard.mjs";
+import { leaveNote, LIVE_MS, liveAgoMinutes, liveHere, runMode, serverUrl, session, systemName, waitsForPerson } from "./config.mjs";
+import { checkPlan, planBlock, readPlan, runSlotBusy } from "./plan-guard.mjs";
 
 const me = session();
 // A Builder's runs are board-only (config.mjs runMode): they can't change files, so they don't wait for you. Read
@@ -49,7 +49,7 @@ const cmp = (a, b) => {
   return 0;
 };
 function outdated() {
-  if (!existsSync(join(here, "agentorb-run.sh"))) return "this version's files were removed";
+  if (!existsSync(join(here, "agentorb-run.mjs"))) return "this version's files were removed";
   if (!inCache) return null;
   if (existsSync(join(versionDir, ".orphaned_at"))) return `plugin ${mine} was replaced`;
   try {
@@ -126,6 +126,9 @@ let override = 0;
 /** What the last note to your session was about (0.43.1): a new note only when it changes. */
 let noted = null;
 let toldPaused = undefined;
+/** Where this runner lives, told to the board once: a quiet runner on WSL usually means WSL itself shut down (0.43.3). */
+const runsOn = systemName();
+let toldOn = false;
 /** What this machine's plan guard says now, as the board shows it on the agent's card (null: runs may start). */
 function pausedNow() {
   const b = planBlock(readPlan(engine), Date.now(), override);
@@ -138,11 +141,12 @@ async function wait() {
     // The plan stop goes along only when it changed (and null once, when runs may start again).
     const paused = pausedNow();
     const tell = JSON.stringify(paused) !== JSON.stringify(toldPaused);
-    const res = await fetch(`${base}/api/agents/wait`, { method: "POST", signal: ctl.signal, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ...(me.link ? { project: me.link.project } : {}), once: true, ...(mode === "board-only" ? { boardOnly: true } : {}), ...(pulse ? { pulse } : {}), ...(tell ? { paused } : {}) }) });
+    const res = await fetch(`${base}/api/agents/wait`, { method: "POST", signal: ctl.signal, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ...(me.link ? { project: me.link.project } : {}), once: true, ...(mode === "board-only" ? { boardOnly: true } : {}), ...(pulse ? { pulse } : {}), ...(tell ? { paused } : {}), ...(toldOn ? {} : { on: runsOn }) }) });
     if (res.status === 401) return { fatal: "the key is invalid or revoked" };
     if (!res.ok) return { error: `HTTP ${res.status}` };
     const a = await res.json();
     if (tell) toldPaused = paused;
+    toldOn = true;
     override = Number(a?.planOverrideUntil) > Date.now() ? Number(a.planOverrideUntil) : 0;
     // The token goes with the kind of poll it came from (board-only or not); a new one, or none, replaces it.
     pulse = typeof a?.pulse === "string" ? a.pulse : null;
@@ -159,7 +163,7 @@ const idlePoll = () => (Date.now() - quietSince >= IDLE_AFTER_MS ? IDLE_POLL_MS 
 
 function run() {
   return new Promise((resolve) => {
-    const child = spawn("bash", [join(here, "agentorb-run.sh")], { stdio: "inherit", env: { ...process.env, AGENTORB_RUN_EVERY: "0", AGENTORB_BOARD_ONLY: mode === "board-only" ? "1" : "0", AGENTORB_PLAN_OVERRIDE_UNTIL: String(override || "") } });
+    const child = spawn(process.execPath, [join(here, "agentorb-run.mjs")], { stdio: "inherit", windowsHide: true, env: { ...process.env, AGENTORB_FROM_RUNNER: "1", AGENTORB_RUN_EVERY: "0", AGENTORB_BOARD_ONLY: mode === "board-only" ? "1" : "0", AGENTORB_PLAN_OVERRIDE_UNTIL: String(override || "") } });
     child.on("exit", (code) => resolve(code ?? 0));
     child.on("error", (e) => (log(`run failed to start: ${e.message}`), resolve(1)));
   });
@@ -171,6 +175,8 @@ let backoff = 5_000;
 // instead of spending plan usage on it every few seconds.
 let last = "";
 let repeats = 0;
+// The last try never ran (another run had this machine's slot): it is no repeat (0.43.3).
+let waited = false;
 let crashes = 0;
 /** The last run's outcome, as run.mjs wrote it (kind and, for a plan limit, when it resets). */
 function outcome() {
@@ -212,9 +218,11 @@ while (!stopping) {
     continue;
   }
   const what = `${a.why}:${a.what}`;
-  repeats = what === last ? repeats + 1 : 0;
+  const skipped = waited && what === last;
+  waited = false;
+  repeats = what !== last ? 0 : skipped ? repeats : repeats + 1;
   last = what;
-  if (repeats) {
+  if (repeats && !skipped) {
     const ms = Math.min(15 * 60_000 * repeats, 2 * 60 * 60_000);
     log(`"${a.what}" is still waiting after the last run; trying again in ${Math.round(ms / 60_000)} min`);
     // Backing off isn't going quiet: it still asks the board once a minute, so the board keeps showing it as on (it
@@ -252,11 +260,23 @@ while (!stopping) {
     continue;
   }
   stepAsideIfOutdated();
+  if (runSlotBusy(engine)) {
+    // One run at a time on this machine. Wait for it here (a look at a local file), telling the board every third
+    // minute that this runner is on, then ask the board again: what was waiting may have moved.
+    log(`work: ${a.why} "${a.what}", but another run on this machine is going; starting when it ends`);
+    for (let i = 1; !stopping && runSlotBusy(engine); i++) await nap(jitter(30_000), { beat: i % 6 === 0 });
+    waited = true;
+    continue;
+  }
   log(`work: ${a.why} "${a.what}"; starting a run`);
   const code = await run();
   // 0056: what to do next depends on why it ended.
   if (code === 0) {
     crashes = 0;
+    await nap(jitter(5_000));
+  } else if (code === 76) {
+    // Another runner took the slot first: wait for it above, without counting this as a run that got nowhere.
+    waited = true;
     await nap(jitter(5_000));
   } else if (code === 75) {
     // The plan's window is spent (or the API is overloaded): wait for the reset instead of retrying into it.
