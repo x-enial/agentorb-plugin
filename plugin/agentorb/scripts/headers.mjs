@@ -29,7 +29,10 @@ const plugin = (() => {
     return {};
   }
 })();
-const out = (h) => process.stdout.write(JSON.stringify({ ...h, ...board, ...plugin }));
+// 0169: a runner run names itself (run.mjs sets AGENTORB_RUN_ID), so two runs of this agent can't both hold a card.
+const runId = process.env.AGENTORB_RUN_ID;
+const run = typeof runId === "string" && /^[A-Za-z0-9-]{8,80}$/.test(runId) ? { "x-agentorb-run": runId } : {};
+const out = (h) => process.stdout.write(JSON.stringify({ ...h, ...board, ...plugin, ...run }));
 if (me.keySource !== "repo") {
   out({});
   process.exit(0);

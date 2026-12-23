@@ -17,7 +17,7 @@
  * read-only sandbox), so it doesn't wait for you, and a card that needs code is prepared and labelled Code for you.
  */
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -295,7 +295,9 @@ const codexArgs = () => [
 ];
 // GIT_OPTIONAL_LOCKS=0: the run's git status / diff don't take the index lock, so your own commit never meets an
 // index.lock left by it. AGENTORB_BOARD_ONLY: the hooks (pre-tool.mjs) refuse file changes too.
-const env = { ...process.env, AGENTORB_HEADLESS: "1", AGENTORB_KEY: key, GIT_OPTIONAL_LOCKS: "0", ...(boardOnly ? { AGENTORB_BOARD_ONLY: "1" } : {}) };
+// AGENTORB_RUN_ID (0169): names this run to the board (the headers helper sends it as x-agentorb-run), so the next run
+// can't claim a card this one still works.
+const env = { ...process.env, AGENTORB_HEADLESS: "1", AGENTORB_RUN_ID: randomUUID(), AGENTORB_KEY: key, GIT_OPTIONAL_LOCKS: "0", ...(boardOnly ? { AGENTORB_BOARD_ONLY: "1" } : {}) };
 const claudeArgs = boardOnly ? [...boardOnlyArgs(rest), "--append-system-prompt", BOARD_ONLY_PROMPT] : rest;
 if (boardOnly) log(`${job}: board-only run (no file changes; code cards are prepared and labelled Code for your session)`);
 const [program, first] = engineCommand(engine);

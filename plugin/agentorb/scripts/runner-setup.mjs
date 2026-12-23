@@ -519,7 +519,8 @@ function taskXml() {
   const ps = (s) => `'${String(s).replace(/'/g, "''")}'`;
   const cmd = `$env:PATH = ${ps(jobPath(";"))} + ';' + $env:PATH; & ${ps(process.execPath)} ${ps(launcherFile)} --log ${ps(logFile)}`;
   const user = process.env.USERDOMAIN && process.env.USERNAME ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : userInfo().username;
-  const start = new Date(Date.now() + 60_000).toISOString().slice(0, 19);
+  // With its Z: without one Task Scheduler reads the time as local, and west of UTC the every-minute check began hours late (0.43.4).
+  const start = `${new Date(Date.now() + 60_000).toISOString().slice(0, 19)}Z`;
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>AgentOrb background runner for ${xml(folder)} (agentorb-runner)</Description></RegistrationInfo>
